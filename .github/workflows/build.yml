@@ -27,6 +27,10 @@ jobs:
           - cuda
           - cuda11
           - rocm
+        exclude:
+          # rocm/pytorch (the ROCm base image) is only published for amd64.
+          - platform: linux/arm64
+            tag: rocm
     steps:
       - name: Prepare
         env:
@@ -71,6 +75,7 @@ jobs:
         uses: docker/build-push-action@v6
         with:
           context: .
+          file: ${{ matrix.tag == 'rocm' && 'Dockerfile.rocm' || 'Dockerfile' }}
           platforms: ${{ matrix.platform }}
           labels: ${{ steps.meta.outputs.labels }}
           build-args: |
