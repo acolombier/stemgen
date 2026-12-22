@@ -45,8 +45,8 @@ RUN ln -sf /usr/local/lib/libtag.so.2.0.1 /usr/local/lib/libtag.so.2 && \
     python3 -m pip install --no-cache-dir /tmp/stemgen-*.whl && \
     apt-get clean && \
     rm -rf /var/lib/apt/lists/* /tmp/* && \
-    mkdir -p /home/stemgen && \
-    chown 1000:1000 /home/stemgen
+    mkdir -p /home/stemgen/.cache && \
+    chown -R 1000:1000 /home/stemgen
 # rocm/pytorch already ships uid/gid 1000 as `ubuntu`; reuse it so bind-mounted
 # input/output/cache directories owned by the host user stay writable.
 USER ubuntu
