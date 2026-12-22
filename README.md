@@ -135,6 +135,24 @@ container.
 - CPU (no hardware acceleration): `aclmb/stemgen:0.4.0-cpu`
 - Cuda 12 (Nvidia card): `aclmb/stemgen:0.4.0-cuda`
 - Cuda 11 (older Nvidia card/driver): `aclmb/stemgen:0.4.0-cuda11`
+- ROCm (AMD card): the upstream `:v0.4.0-rocm` image is broken — it contains
+  the CUDA PyTorch wheel (`torch.version.hip is None`) and has no ROCm runtime.
+  Build the fixed image from this fork instead:
+
+  ```sh
+  docker build -f Dockerfile.rocm -t stemgen:0.4.0-rocm .
+  docker run --rm \
+      --device=/dev/kfd --device=/dev/dri \
+      --group-add "$(getent group video | cut -d: -f3)" \
+      --group-add "$(getent group render | cut -d: -f3)" \
+      --security-opt seccomp=unconfined --ipc=host \
+      -v /path/to/folder:/work:rw \
+      -v stemgen_cache:/home/stemgen/.cache \
+      stemgen:0.4.0-rocm generate --device cuda --codec alac /work/track.flac /work
+  ```
+
+  It is based on `rocm/pytorch` (rocky/AMD PyTorch + torchaudio) and replaces
+  the removed `torchaudio.io.StreamWriter` with an ffmpeg mux step.
 
 Here the simple way to use it:
 

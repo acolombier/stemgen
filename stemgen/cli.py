@@ -2,7 +2,11 @@ import click
 import re
 from demucs.api import list_models
 from pathlib import Path
-from torchaudio.utils import ffmpeg_utils
+
+try:
+    from torchaudio.utils import ffmpeg_utils
+except ImportError:  # torchaudio >= 2.9 removed torchaudio.utils.ffmpeg_utils
+    ffmpeg_utils = None
 
 from .constant import MAX_STEM_LABEL_LENGTH, AvLog, Codec, SampleRate
 from . import __version__
@@ -74,7 +78,7 @@ def print_supported_models(ctx, param, value):
 
 
 def enable_verbose_ffmpeg_log_level(ctx, param, value):
-    if value:
+    if value and ffmpeg_utils is not None:
         ffmpeg_utils.set_log_level(AvLog.VERBOSE)
 
 

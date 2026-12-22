@@ -1,0 +1,55 @@
+# syntax=docker/dockerfile:1
+#
+# ROCm build of stemgen v0.4.0.
+#
+# The upstream v0.4.0 Dockerfile builds on python:3.11 and relies on
+# `--index-url $PYTORCH_PIP_SERVER --extra-index-url https://pypi.org/simple`,
+# which silently resolves PyTorch from PyPI (the CUDA build, e.g.
+# 2.7.0+cu126) instead of the ROCm wheels, and the base image has no ROCm
+# runtime at all. The published :v0.4.0-rocm image therefore contains CUDA
+# PyTorch (`torch.version.hip is None`).
+#
+# This variant starts from AMD's official `rocm/pytorch` image (PyTorch +
+# torchaudio already built for ROCm, with device kernels for gfx1032 (RX 6600),
+# gfx1100/1101/1102/1103 and gfx1200/1201 (RX 9070 XT) etc.) and adds only the
+# stemgen Python/C++ bits on top.
+
+FROM --platform=$BUILDPLATFORM python:3.12 AS build
+ARG TARGETARCH
+WORKDIR /build
+RUN wget -O taglib.tar.gz https://github.com/taglib/taglib/releases/download/v2.0.1/taglib-2.0.1.tar.gz && \
+    tar xf taglib.tar.gz && \
+    apt-get update && \
+    apt-get install --no-install-recommends -y cmake make g++ libutfcpp-dev && \
+    cmake -S taglib-2.0.1 -B taglib-build \
+        -DCMAKE_INSTALL_PREFIX=/usr \
+        -DCMAKE_BUILD_TYPE=Release \
+        -DBUILD_SHARED_LIBS=ON \
+        -DBUILD_TESTING=OFF && \
+    cmake --build taglib-build -j && \
+    cmake --install taglib-build && \
+    pip install build
+COPY . .
+RUN python3 -m build --wheel && \
+    find /usr/lib -name 'libtag.so.2.0.1' -exec cp '{}' /build/libtag.so.2.0.1 \;
+
+FROM rocm/pytorch:rocm10.2.0_ubuntu24.04_py3.12_pytorch_release_2.15.0
+ARG TARGETARCH
+COPY --from=build /build/libtag.so.2.0.1 /usr/local/lib/libtag.so.2.0.1
+COPY --from=build /build/dist/stemgen-*.whl /tmp/
+RUN ln -sf /usr/local/lib/libtag.so.2.0.1 /usr/local/lib/libtag.so.2 && \
+    ln -sf /usr/local/lib/libtag.so.2.0.1 /usr/local/lib/libtag.so && \
+    ldconfig && \
+    apt-get update && \
+    apt-get install --no-install-recommends -y ffmpeg tini git && \
+    python3 -m pip install --no-cache-dir /tmp/stemgen-*.whl && \
+    apt-get clean && \
+    rm -rf /var/lib/apt/lists/* /tmp/* && \
+    mkdir -p /home/stemgen && \
+    chown 1000:1000 /home/stemgen
+# rocm/pytorch already ships uid/gid 1000 as `ubuntu`; reuse it so bind-mounted
+# input/output/cache directories owned by the host user stay writable.
+USER ubuntu
+ENV HOME=/home/stemgen
+WORKDIR /home/stemgen
+ENTRYPOINT ["/usr/bin/tini", "--", "/usr/local/bin/stemgen"]

@@ -5,7 +5,9 @@ import tagpy.id3v2
 import tagpy.ogg.flac
 import tagpy.mp4
 import logging
-from torchaudio.io import StreamWriter, CodecConfig
+import subprocess
+import tempfile
+from pathlib import Path
 import stembox
 import torch
 
@@ -84,62 +86,87 @@ class NIStemFile:
     ):
         self.__path = path
         self.__codec = codec
-        self.__stream = StreamWriter(dst=path, format="mp4")
+        self.__input_sample_rate = input_sample_rate
+        self.__output_sample_rate = output_sample_rate
 
-        self.__stream.add_audio_stream(
-            sample_rate=input_sample_rate,
-            num_channels=2,
-            encoder=codec.encoder_name,
-            encoder_sample_rate=output_sample_rate,
-            encoder_num_channels=2,
-            codec_config=CodecConfig(bit_rate=256000),
-        )
-        for i in range(4):
-            self.__stream.add_audio_stream(
-                sample_rate=input_sample_rate,
-                num_channels=2,
-                encoder=codec.encoder_name,
-                encoder_sample_rate=output_sample_rate,
-                encoder_num_channels=2,
-                codec_config=CodecConfig(bit_rate=256000),
-            )
-
-    def __write_tensor_in_chunks(self, idx, tensor, progress):
+    def __write_tensor_in_chunks(self, path, tensor, progress):
         cursor = 0
-        while cursor < tensor.shape[0]:
-            chunk = torch.index_select(
-                tensor,
-                0,
-                torch.arange(cursor, min(tensor.shape[0], cursor + CHUNK_SIZE)),
-            )
-            self.__stream.write_audio_chunk(idx, chunk)
-            cursor += chunk.shape[0]
-            progress.update(chunk.shape[0])
+        with open(path, "wb") as f:
+            while cursor < tensor.shape[0]:
+                chunk = torch.index_select(
+                    tensor,
+                    0,
+                    torch.arange(cursor, min(tensor.shape[0], cursor + CHUNK_SIZE)),
+                )
+                f.write(
+                    chunk.detach()
+                    .cpu()
+                    .to(torch.float32)
+                    .contiguous()
+                    .numpy()
+                    .astype("<f4")
+                    .tobytes()
+                )
+                cursor += chunk.shape[0]
+                progress.update(chunk.shape[0])
 
     def write(self, original, stems):
         sample_count = original.shape[1] + sum([t.shape[1] for t in stems.values()])
 
-        match self.__codec:
-            case Codec.FLAC:
-                # Enable flac muxing in mp4
-                muxer_options = {"strict": "-2"}
-            case _:
-                muxer_options = {}
+        # torchaudio >= 2.9 removed torchaudio.io.StreamWriter, so mux the five
+        # stereo streams through the ffmpeg CLI instead of torchaudio's writer.
+        streams = [None] * 5
+        streams[0] = torch.stack((original[0], original[1]), dim=1)
+        for key, tensor in stems.items():
+            idx = self.STEM_DEFAULT_LABEL.index(key) + 1
+            streams[idx] = torch.stack((tensor[0], tensor[1]), dim=1)
 
-        with self.__stream.open(option=muxer_options):
+        with tempfile.TemporaryDirectory(prefix="stemgen-") as tmpdir:
+            inputs = []
             with click.progressbar(
                 length=sample_count, show_percent=True, label="Saving stems"
             ) as progress:
-                self.__write_tensor_in_chunks(
-                    0, torch.stack((original[0], original[1]), dim=1), progress
-                )
-                for key, tensor in stems.items():
-                    self.__write_tensor_in_chunks(
-                        self.STEM_DEFAULT_LABEL.index(key) + 1,
-                        torch.stack((tensor[0], tensor[1]), dim=1),
-                        progress,
-                    )
+                for idx, tensor in enumerate(streams):
+                    stream_path = str(Path(tmpdir) / f"stream{idx}.f32")
+                    self.__write_tensor_in_chunks(stream_path, tensor, progress)
+                    inputs.append(stream_path)
                 progress.finish()
+
+            cmd = ["ffmpeg", "-hide_banner", "-loglevel", "error", "-y"]
+            for stream_path in inputs:
+                cmd.extend(
+                    [
+                        "-f",
+                        "f32le",
+                        "-ar",
+                        str(self.__input_sample_rate),
+                        "-ac",
+                        "2",
+                        "-i",
+                        stream_path,
+                    ]
+                )
+            for idx in range(len(inputs)):
+                cmd.extend(["-map", f"{idx}:a"])
+            cmd.extend(
+                [
+                    "-c:a",
+                    self.__codec.encoder_name,
+                    "-ar",
+                    str(self.__output_sample_rate),
+                    "-ac",
+                    "2",
+                ]
+            )
+            if self.__codec == Codec.FLAC:
+                # Enable flac muxing in mp4
+                cmd.extend(["-strict", "-2"])
+            elif self.__codec != Codec.ALAC:
+                cmd.extend(["-b:a", "256000"])
+            if self.__codec == Codec.OPUS:
+                cmd.extend(["-strict", "-2"])
+            cmd.append(str(self.__path))
+            subprocess.run(cmd, check=True)
 
     def update_metadata(self, src, **stem_metadata):
         # FIXME generating metadata atom after the file tags
